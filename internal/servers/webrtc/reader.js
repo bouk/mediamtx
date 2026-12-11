@@ -480,8 +480,7 @@ class MediaMTXWebRTCReader {
   }
 
   #start() {
-    this.#requestICEServers()
-      .then((iceServers) => this.#setupPeerConnection(iceServers))
+    this.#setupPeerConnection()
       .then((offer) => this.#sendOffer(offer))
       .then((answer) => this.#setAnswer(answer))
       .catch((err) => {
@@ -500,22 +499,12 @@ class MediaMTXWebRTCReader {
     return {};
   }
 
-  #requestICEServers() {
-    return fetch(this.#conf.url, {
-      method: "OPTIONS",
-      headers: this.#authHeader(),
-    }).then((res) =>
-      MediaMTXWebRTCReader.#linkToIceServers(res.headers.get("Link")),
-    );
-  }
-
-  #setupPeerConnection(iceServers) {
+  #setupPeerConnection() {
     if (this.#state !== "running") {
       throw new Error("closed");
     }
 
     this.#pc = new RTCPeerConnection({
-      iceServers,
       // https://webrtc.org/getting-started/unified-plan-transition-guide
       sdpSemantics: "unified-plan",
     });
@@ -539,7 +528,7 @@ class MediaMTXWebRTCReader {
       );
       this.#offerData = MediaMTXWebRTCReader.#parseOffer(offer.sdp);
 
-      return this.#pc.setLocalDescription(offer).then(() => offer.sdp);
+      return offer;
     });
   }
 
@@ -554,7 +543,7 @@ class MediaMTXWebRTCReader {
         ...this.#authHeader(),
         "Content-Type": "application/sdp",
       },
-      body: offer,
+      body: offer.sdp,
     }).then((res) => {
       switch (res.status) {
         case 201:
@@ -574,7 +563,20 @@ class MediaMTXWebRTCReader {
         this.#conf.url,
       ).toString();
 
-      return res.text();
+      // ICE servers are returned in the response of the POST request, as
+      // recommended by RFC 9725. They are applied before setting the local
+      // description, in order to use them in the first ICE gathering phase.
+      const iceServers = MediaMTXWebRTCReader.#linkToIceServers(
+        res.headers.get("Link"),
+      );
+      if (iceServers.length !== 0) {
+        this.#pc.setConfiguration({
+          ...this.#pc.getConfiguration(),
+          iceServers,
+        });
+      }
+
+      return this.#pc.setLocalDescription(offer).then(() => res.text());
     });
   }
 
